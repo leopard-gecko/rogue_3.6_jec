@@ -6,10 +6,9 @@ Players explore a dungeon depicted with text and symbols, fight monsters,
 and use various items in search of the Amulet of Yendor hidden deep
 within the dungeon. It is the original "roguelike" game.
 
-Rogue 3.6 is the oldest version of Rogue currently available, and can
-be regarded as the starting point of Rogue. It retains features unique
-to early Rogue, including monsters, items, and game mechanics that differ
-from those in the final version, Rogue 5.4.
+Rogue 3.6 is one of the representative early versions of Rogue.
+It retains features unique to early Rogue, including monsters, items,
+and game mechanics that differ from those in the final version, Rogue 5.4.
 
 This package contains Rogue 3.6 JEC for Windows 10 / 11 (64-bit).
 It respects the original Rogue 3.6 gameplay as closely as possible,
@@ -17,7 +16,7 @@ while adding Japanese/English language switching, Japanese and emoji
 input/output, compatibility with modern Windows, and improvements
 to the display and save handling.
 
-Enjoy Rogue where it all began.
+Enjoy this classic version of early Rogue.
 
 [Included Files]
 
