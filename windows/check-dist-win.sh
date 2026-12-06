@@ -94,21 +94,21 @@ done < "$stage/dlls.txt"
 
 # The -s command is noninteractive even when output is redirected.  Execute
 # the ZIP's own EXE from a fresh working directory to verify both language
-# overrides and the bundled program's default score-file name.
+# overrides and the read-only score behavior (no files are created).
 mkdir "$stage/smoke"
 (
     cd "$stage/smoke"
     env ROGUEOPTS=language=en "$exe" -s > score-en.txt
     grep -Fq 'Adventurers:' score-en.txt
-    test -s rogue36.scr
+    test ! -e rogue36.scr
     test ! -e rogue.scr
     test ! -e rogue36.save
     env ROGUEOPTS=language=ja "$exe" -s > score-ja.txt
     grep -Fq 'トップ' score-ja.txt
     grep -Fq '冒険者' score-ja.txt
-    test -s rogue36.scr
+    test ! -e rogue36.scr
     test ! -e rogue.scr
     test ! -e rogue36.save
 )
 
-echo 'Windows ZIP verified: 8 files, docs, x86-64 PE, system DLLs only, both languages and rogue36.scr.'
+echo 'Windows ZIP verified: 8 files, docs, x86-64 PE, system DLLs only, both languages and read-only -s.'

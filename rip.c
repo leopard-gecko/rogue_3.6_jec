@@ -545,7 +545,7 @@ void score(int amount, int flags, char monst)
     register struct sc_ent *scp;
     register int i;
     register struct sc_ent *sc2;
-    register FILE *outf;
+    register FILE *outf = NULL;
     register char *killer;
     register int prflags = 0;
     register int fd;
