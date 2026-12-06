@@ -194,14 +194,10 @@ inv_name_ja(struct object *obj, bool drop)
 		    s_guess[obj->o_which]);
 	    else
 	    {
-		/* Preserve the complete syllable sequence in the game state.
-		 * Shorten only the Japanese inventory label by whole syllables;
-		 * leave space for the list letter, suffix, and right margin. */
+		/* Use the same short Japanese title for pickup, inventory,
+		 * drop, theft, and other messages; never add an ellipsis. */
 		char shown[256];
-		int available = ROGUE_SCREEN_COLS - 1 - 3 -
-		    rogue_display_width(prbuf) -
-		    rogue_display_width("「」という巻き物");
-		jrogue_scroll_title_display(obj->o_which, available,
+		jrogue_scroll_title_display(obj->o_which,
 					    shown, sizeof shown);
 		snprintf(pb, PRBUF_REMAIN(pb), "「%s」という巻き物", shown);
 	    }

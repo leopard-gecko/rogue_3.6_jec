@@ -546,24 +546,31 @@ jrogue_rebuild_scroll_names(void)
     }
 }
 
-/* A scroll's full name always remains in s_names[] and in the saved
- * syllable IDs.  Only Japanese inventory presentation may be abbreviated.
- * Preserve whole katakana syllables and UTF-8 character boundaries. */
+/* Keep the complete Berkeley syllable sequence in s_names[] and saved
+ * syllable IDs.  Japanese presentation is a single stable short name in
+ * every context, without punctuation suggesting a missing continuation.
+ * Prefer whole words, and fall back to whole syllables only if the first
+ * word itself cannot fit (including the destination buffer constraint). */
 void
-jrogue_scroll_title_display(int which, int max_columns,
-                            char *dst, size_t capacity)
+jrogue_scroll_title_display(int which, char *dst, size_t capacity)
 {
     const char *full;
-    size_t used = 0;
-    int cells = 0, n, id, count;
+    size_t used = 0, last_word_end = 0;
+    int cells = 0, n, count;
+    int max_columns = ROGUE_SCROLL_JA_TITLE_COLS;
 
     if (dst == NULL || capacity == 0)
 	return;
     dst[0] = '\0';
-    if (which < 0 || which >= MAXSCROLLS || s_names[which] == NULL ||
-	max_columns <= 0)
+    if (which < 0 || which >= MAXSCROLLS || s_names[which] == NULL)
 	return;
     full = s_names[which];
+    if (!jrogue_lang_is_japanese)
+    {
+	/* English always retains the original complete title. */
+	rogue_utf8_copy(dst, capacity, full);
+	return;
+    }
     if (rogue_display_width(full) <= max_columns &&
 	strlen(full) < capacity)
     {
@@ -571,31 +578,28 @@ jrogue_scroll_title_display(int which, int max_columns,
 	return;
     }
     count = scroll_syll_count[which];
-    if (!jrogue_lang_is_japanese || count <= 0 ||
-	count > MAX_SCROLL_SYLLABLES)
-    {
-	rogue_utf8_path_display(dst, capacity, full, max_columns);
-	return;
-    }
-    if (max_columns < 3 || capacity < 4)
+    if (count <= 0 || count > MAX_SCROLL_SYLLABLES)
 	return;
     for (n = 0; n < count; n++)
     {
+	int id = scroll_syll_ids[which][n];
 	const char *part;
 	size_t bytes;
-	int gap, width;
-	id = scroll_syll_ids[which][n];
+	int width, gap;
+
 	if (id < 0 || id >= (int) NSYLLS)
 	    break;
 	part = sylls_ja[id];
 	bytes = strlen(part);
 	width = rogue_display_width(part);
 	gap = n > 0 && scroll_syll_breaks[which][n - 1] ? 1 : 0;
-	if (cells + gap + width > max_columns - 3 ||
-	    used + gap + bytes + 4 > capacity)
+	if (cells + gap + width > max_columns ||
+	    used + gap + bytes + 1 > capacity)
 	    break;
 	if (gap)
 	{
+	    /* The prior word is complete, before this space. */
+	    last_word_end = used;
 	    dst[used++] = ' ';
 	    cells++;
 	}
@@ -603,7 +607,11 @@ jrogue_scroll_title_display(int which, int max_columns,
 	used += bytes;
 	cells += width;
     }
-    memcpy(dst + used, "...", 4);
+    /* A partial final word looks like a different word.  Remove it if
+     * there is an earlier complete word; otherwise keep whole syllables. */
+    if (n < count && last_word_end != 0)
+	used = last_word_end;
+    dst[used] = '\0';
 }
 
 void

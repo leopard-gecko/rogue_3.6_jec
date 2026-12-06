@@ -53,6 +53,9 @@
  * describe the physical terminal; do not use them for dungeon geometry. */
 #define ROGUE_SCREEN_COLS 80
 #define ROGUE_SCREEN_LINES 24
+/* One stable, unmarked Japanese scroll title in every context.  Even a
+ * three-digit stack count fits the unchanged 80-column pickup message. */
+#define ROGUE_SCROLL_JA_TITLE_COLS 30
 #define MAXROOMS 9
 #define MAXTHINGS 9
 #define MAXOBJ 9
@@ -614,7 +617,7 @@ int hit_monster(int y, int x, struct object *obj); void horiz(int cnt); void ide
 void init_colors(void); void init_materials(void); void init_names(void); void init_player(void); 
 void init_stones(void); void init_things(void); void init_weapon(struct object *weap, int type); 
 void jrogue_rebuild_scroll_names(void); void jrogue_rebuild_random_names(void);
-void jrogue_scroll_title_display(int which, int max_columns, char *dst, size_t capacity); 
+void jrogue_scroll_title_display(int which, char *dst, size_t capacity);
 char * inv_name(struct object *obj, bool drop); int inventory(struct linked_list *list, int type); 
 int is_current(struct object *obj); int is_magic(struct object *obj); 
 void kill_daemon(void (*func)(int)); void killed(struct linked_list *item, bool pr); 
