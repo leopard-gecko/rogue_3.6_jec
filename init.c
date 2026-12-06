@@ -441,6 +441,16 @@ replace_string(char **dst, const char *src)
     strcpy(*dst, src);
 }
 
+/* Berkeley's chosen English appearance names start in lower case.
+ * Keep the source tables immutable so language switching works normally. */
+static void
+replace_appearance_name(char **dst, const char *src)
+{
+    replace_string(dst, src);
+    if (!jrogue_lang_is_japanese && (*dst)[0] >= 'A' && (*dst)[0] <= 'Z')
+	(*dst)[0] = (char) tolower((unsigned char) (*dst)[0]);
+}
+
 static int
 ascii_streq_ci(const char *a, const char *b)
 {
@@ -536,6 +546,66 @@ jrogue_rebuild_scroll_names(void)
     }
 }
 
+/* A scroll's full name always remains in s_names[] and in the saved
+ * syllable IDs.  Only Japanese inventory presentation may be abbreviated.
+ * Preserve whole katakana syllables and UTF-8 character boundaries. */
+void
+jrogue_scroll_title_display(int which, int max_columns,
+                            char *dst, size_t capacity)
+{
+    const char *full;
+    size_t used = 0;
+    int cells = 0, n, id, count;
+
+    if (dst == NULL || capacity == 0)
+	return;
+    dst[0] = '\0';
+    if (which < 0 || which >= MAXSCROLLS || s_names[which] == NULL ||
+	max_columns <= 0)
+	return;
+    full = s_names[which];
+    if (rogue_display_width(full) <= max_columns &&
+	strlen(full) < capacity)
+    {
+	strcpy(dst, full);
+	return;
+    }
+    count = scroll_syll_count[which];
+    if (!jrogue_lang_is_japanese || count <= 0 ||
+	count > MAX_SCROLL_SYLLABLES)
+    {
+	rogue_utf8_path_display(dst, capacity, full, max_columns);
+	return;
+    }
+    if (max_columns < 3 || capacity < 4)
+	return;
+    for (n = 0; n < count; n++)
+    {
+	const char *part;
+	size_t bytes;
+	int gap, width;
+	id = scroll_syll_ids[which][n];
+	if (id < 0 || id >= (int) NSYLLS)
+	    break;
+	part = sylls_ja[id];
+	bytes = strlen(part);
+	width = rogue_display_width(part);
+	gap = n > 0 && scroll_syll_breaks[which][n - 1] ? 1 : 0;
+	if (cells + gap + width > max_columns - 3 ||
+	    used + gap + bytes + 4 > capacity)
+	    break;
+	if (gap)
+	{
+	    dst[used++] = ' ';
+	    cells++;
+	}
+	memcpy(dst + used, part, bytes);
+	used += bytes;
+	cells += width;
+    }
+    memcpy(dst + used, "...", 4);
+}
+
 void
 jrogue_rebuild_random_names(void)
 {
@@ -557,7 +627,7 @@ jrogue_rebuild_random_names(void)
 	which = find_pair_name(r_stones[i], stones, stones_ja, (int) NSTONES);
 	if (which >= 0)
 	    r_stone_index[i] = which;
-	replace_string(&r_stones[i], ring_stone(r_stone_index[i]));
+	replace_appearance_name(&r_stones[i], ring_stone(r_stone_index[i]));
     }
     for (i = 0; i < MAXSTICKS; i++)
     {
@@ -579,7 +649,7 @@ jrogue_rebuild_random_names(void)
 	    }
 	}
 	ws_type[i] = (char *) (ws_material_is_wood[i] ? JSTR("つえ", "staff") : JSTR("魔法の棒", "wand"));
-	replace_string(&ws_made[i], stick_material(ws_material_is_wood[i], ws_material_index[i]));
+	replace_appearance_name(&ws_made[i], stick_material(ws_material_is_wood[i], ws_material_index[i]));
     }
     if (s_names[0] != NULL)
 	jrogue_rebuild_scroll_names();
@@ -620,61 +690,38 @@ void init_colors(void)
  *	Generate the names of the various scrolls
  */
 
-#define MAXNAME 40	/* Max bytes in a scroll title, following 5.4 */
-
-static size_t
-scroll_syll_len(int id)
-{
-    size_t en_len, ja_len;
-
-    if (id < 0 || id >= (int) NSYLLS)
-	return 0;
-    en_len = strlen(sylls_en[id]);
-    ja_len = strlen(sylls_ja[id]);
-    return en_len > ja_len ? en_len : ja_len;
-}
-
+/* Berkeley 3.6 draws every syllable (2-5 words, 1-3 syllables each).
+ * The 20-entry syllable-ID array already holds the maximum of 15 syllables.
+ * Do not limit generation by UTF-8 bytes: display shortening happens only
+ * when a particular Japanese screen needs it. */
 void init_names(void)
 {
     register int nsyl;
     register int i, nwords, n, id;
-    size_t len, add;
-    bool broke;
 
     for (i = 0; i < MAXSCROLLS; i++)
     {
 	nwords = rnd(4)+2;
 	n = 0;
-	len = 0;
-	broke = FALSE;
-	while(nwords-- && n < MAX_SCROLL_SYLLABLES && !broke)
+	while (nwords--)
 	{
 	    nsyl = rnd(3)+1;
-	    while(nsyl-- && n < MAX_SCROLL_SYLLABLES)
+	    while (nsyl--)
 	    {
 		id = rnd((int) NSYLLS);
-		add = scroll_syll_len(id);
-		if (len + add > MAXNAME)
-		{
-		    broke = TRUE;
-		    break;
-		}
+		/* Berkeley's maximum is 5 * 3 = 15 syllables. */
 		scroll_syll_ids[i][n] = id;
 		scroll_syll_breaks[i][n] = FALSE;
-		len += add;
 		n++;
 	    }
-	    if (n > 0 && !broke && nwords > 0 && len + 1 <= MAXNAME)
-	    {
+	    if (nwords > 0)
 		scroll_syll_breaks[i][n - 1] = TRUE;
-		len++;
-	    }
 	}
 	scroll_syll_count[i] = n;
 	s_know[i] = FALSE;
 	s_guess[i] = NULL;
 	if (i > 0)
-		s_magic[i].mi_prob += s_magic[i-1].mi_prob;
+	    s_magic[i].mi_prob += s_magic[i-1].mi_prob;
     }
     jrogue_rebuild_scroll_names();
     badcheck(JSTR("巻き物", "scrolls"), s_magic, MAXSCROLLS);
@@ -701,7 +748,7 @@ void init_stones(void)
 	until (!used[which]);
 	used[which] = TRUE;
 	r_stone_index[i] = which;
-	replace_string(&r_stones[i], ring_stone(which));
+	replace_appearance_name(&r_stones[i], ring_stone(which));
 	r_know[i] = FALSE;
 	r_guess[i] = NULL;
 	if (i > 0)
@@ -729,27 +776,34 @@ void init_materials(void)
 
     for (i = 0; i < MAXSTICKS; i++)
     {
-	if (rnd(100) > 50)
+	bool woodp;
+	bool already_used;
+
+	/* As in Berkeley 3.6, re-draw the material KIND as well as its
+	 * index when the chosen material has already been assigned. */
+	do
 	{
-	    do
-		which = rnd(NMETAL);
-	    until (!used_metal[which]);
-	    used_metal[which] = TRUE;
-	    ws_material_is_wood[i] = FALSE;
-	    ws_material_index[i] = which;
-	    ws_type[i] = (char *) JSTR("魔法の棒", "wand");
-	}
-	else
-	{
-	    do
+	    woodp = !(rnd(100) > 50);
+	    if (woodp)
+	    {
 		which = rnd(NWOOD);
-	    until (!used_wood[which]);
+		already_used = used_wood[which];
+	    }
+	    else
+	    {
+		which = rnd(NMETAL);
+		already_used = used_metal[which];
+	    }
+	} while (already_used);
+	if (woodp)
 	    used_wood[which] = TRUE;
-	    ws_material_is_wood[i] = TRUE;
-	    ws_material_index[i] = which;
-	    ws_type[i] = (char *) JSTR("つえ", "staff");
-	}
-	replace_string(&ws_made[i], stick_material(ws_material_is_wood[i], which));
+	else
+	    used_metal[which] = TRUE;
+	ws_material_is_wood[i] = woodp;
+	ws_material_index[i] = which;
+	ws_type[i] = (char *) (woodp ? JSTR("つえ", "staff") :
+					  JSTR("魔法の棒", "wand"));
+	replace_appearance_name(&ws_made[i], stick_material(woodp, which));
 	ws_know[i] = FALSE;
 	ws_guess[i] = NULL;
 	if (i > 0)

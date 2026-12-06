@@ -633,6 +633,47 @@ void shell(void)
     touchwin(cw);
 }
 
+/* The Japanese inventory shortens exceptionally long scroll titles.
+ * The call command lets players inspect every word of the original name
+ * without changing the name, its syllables, or the game RNG. */
+static void
+show_full_scroll_title(const char *title)
+{
+    const char *part = title;
+    int row = 2;
+
+    msg("");
+    rogue_vt_clear_window(hw);
+    wclear(hw);
+    wmove(hw, 0, 0);
+    rogue_waddstr_utf8(hw, "巻き物の名前（全文）：");
+    while (*part && row < ROGUE_SCREEN_LINES - 2)
+    {
+	const char *end = strchr(part, ' ');
+	size_t bytes = end ? (size_t)(end - part) : strlen(part);
+	char word[256];
+	if (bytes >= sizeof word)
+	    break;
+	memcpy(word, part, bytes);
+	word[bytes] = '\0';
+	wmove(hw, row++, 2);
+	rogue_waddstr_utf8(hw, word);
+	if (!end)
+	    break;
+	part = end + 1;
+    }
+    wmove(hw, ROGUE_SCREEN_LINES - 1, 0);
+    rogue_waddstr_utf8(hw, "--スペースを押してください--");
+    touchwin(hw);
+    draw(hw);
+    wait_for_window(hw, ' ');
+    rogue_vt_clear_window(hw);
+    wclear(hw);
+    clearok(cw, TRUE);
+    touchwin(cw);
+    draw(cw);
+}
+
 /*
  * allow a user to call a potion, scroll, or ring something
  */
@@ -681,8 +722,14 @@ void call(void)
 	msg(JSTR("それはすでに識別されている。", "That has already been identified"));
 	return;
     }
-    msg(JSTR("現在の呼び名は「%s」。",
-	terse ? "Called \"%s\"" : "Was called \"%s\""), elsewise);
+    if (jrogue_lang_is_japanese && obj->o_type == SCROLL &&
+	s_guess[obj->o_which] == NULL &&
+	rogue_display_width(elsewise) >
+	ROGUE_SCREEN_COLS - rogue_display_width("現在の呼び名は「」。") - 1)
+	show_full_scroll_title(elsewise);
+    else
+	msg(JSTR("現在の呼び名は「%s」。",
+	    terse ? "Called \"%s\"" : "Was called \"%s\""), elsewise);
     if (terse)
 	msg(JSTR("呼び名は？", "Call it: "));
     else

@@ -193,8 +193,18 @@ inv_name_ja(struct object *obj, bool drop)
 		snprintf(pb, PRBUF_REMAIN(pb), "『%s』と呼ぶ巻き物",
 		    s_guess[obj->o_which]);
 	    else
-		snprintf(pb, PRBUF_REMAIN(pb), "「%s」という巻き物",
-		    s_names[obj->o_which]);
+	    {
+		/* Preserve the complete syllable sequence in the game state.
+		 * Shorten only the Japanese inventory label by whole syllables;
+		 * leave space for the list letter, suffix, and right margin. */
+		char shown[256];
+		int available = ROGUE_SCREEN_COLS - 1 - 3 -
+		    rogue_display_width(prbuf) -
+		    rogue_display_width("「」という巻き物");
+		jrogue_scroll_title_display(obj->o_which, available,
+					    shown, sizeof shown);
+		snprintf(pb, PRBUF_REMAIN(pb), "「%s」という巻き物", shown);
+	    }
 	when POTION:
 	    if (p_know[obj->o_which])
 	    {
