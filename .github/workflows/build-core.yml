@@ -1,0 +1,176 @@
+name: Build Rogue 3.6 JEC (shared jobs)
+
+# Used by ordinary CI, tag builds, and the browser-driven Prepare release flow.
+on:
+  workflow_call:
+    inputs:
+      target_sha:
+        description: Exact commit to build (empty uses the triggering commit)
+        type: string
+        required: false
+        default: ''
+      release_number:
+        description: Three-digit number for Prepare release (empty for ordinary CI)
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x64 }
+          - { os: ubuntu-24.04-arm, name: linux-arm64 }
+          - { os: macos-15-intel, name: macos-intel }
+          - { os: macos-15, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev libcrypt-dev
+      - name: Configure Linux build
+        if: runner.os == 'Linux'
+        run: sh ./configure --program=rogue36
+      - name: Build
+        run: |
+          make PROGRAM=rogue36
+          mkdir -p dist
+          cp rogue36 dist/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: rogue36-${{ matrix.name }}
+          path: dist/rogue36
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Configure Git line endings
+        shell: pwsh
+        run: git config --global core.autocrlf input
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-pdcurses
+            zip
+            unzip
+            diffutils
+      - name: Verify static PDCurses VT library
+        run: test -s /ucrt64/lib/libpdcurses_vt.a
+      - name: Determine release number and check source version
+        env:
+          REQUESTED_RELEASE: ${{ inputs.release_number }}
+        run: |
+          set -euo pipefail
+          source_release=$(sed -n 's/^char \*release = "3\.6jec\.\([0-9][0-9][0-9]\)";$/\1/p' vers.c)
+          [[ "$source_release" =~ ^[0-9]{3}$ ]] || {
+            echo 'Cannot determine the three-digit release number in vers.c.' >&2; exit 1;
+          }
+          if [[ -n "$REQUESTED_RELEASE" && "$REQUESTED_RELEASE" != "$source_release" ]]; then
+            echo "Requested release $REQUESTED_RELEASE differs from vers.c ($source_release)." >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == 'push' && "${GITHUB_REF_TYPE:-}" == 'tag' ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$source_release" ]] || {
+              echo "Tag $GITHUB_REF_NAME differs from vers.c ($source_release)." >&2; exit 1;
+            }
+          fi
+          echo "JEC_RELEASE=$source_release" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          make PROGRAM=rogue36
+          test -s rogue36.exe
+      - name: Create Windows distribution ZIP
+        run: |
+          set -euo pipefail
+          make dist.win DIST_WIN_NAME="rogue36-windows-${JEC_RELEASE}"
+          WIN_ZIP="rogue36-windows-${JEC_RELEASE}.zip"
+          test -s "$WIN_ZIP"
+          echo "WIN_ZIP=$WIN_ZIP" >> "$GITHUB_ENV"
+      - name: Validate packaged ZIP, DLL dependencies and language/score behavior
+        run: sh windows/check-dist-win.sh "$WIN_ZIP"
+      # Artifact downloads are ZIPs already: upload extracted files for one extraction.
+      - name: Stage Windows files and the original release ZIP
+        run: |
+          set -euo pipefail
+          mkdir -p dist-artifact dist-release-zip
+          unzip -q "$WIN_ZIP" -d dist-artifact
+          test -s 'dist-artifact/Rogue 3.6/rogue36.exe'
+          cp "$WIN_ZIP" dist-release-zip/
+          test -s "dist-release-zip/$(basename "$WIN_ZIP")"
+      - name: Upload single-extraction Windows artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: rogue36-windows-ucrt64
+          path: dist-artifact/
+          if-no-files-found: error
+      # Preserve the original ZIP byte-for-byte for an eventual GitHub Release.
+      - name: Upload original Windows release ZIP
+        uses: actions/upload-artifact@v6
+        with:
+          name: rogue36-windows-release-zip
+          path: dist-release-zip/
+          if-no-files-found: error
+          compression-level: 0
+
+  source:
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || inputs.release_number != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.target_sha || github.sha }}
+      - name: Check source version and build source distribution
+        env:
+          REQUESTED_RELEASE: ${{ inputs.release_number }}
+        run: |
+          set -euo pipefail
+          source_release=$(sed -n 's/^char \*release = "3\.6jec\.\([0-9][0-9][0-9]\)";$/\1/p' vers.c)
+          [[ "$source_release" =~ ^[0-9]{3}$ ]] || {
+            echo 'Cannot determine the three-digit release number in vers.c.' >&2; exit 1;
+          }
+          if [[ -n "$REQUESTED_RELEASE" && "$REQUESTED_RELEASE" != "$source_release" ]]; then
+            echo "Requested release $REQUESTED_RELEASE differs from vers.c ($source_release)." >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == 'push' && "${GITHUB_REF_TYPE:-}" == 'tag' ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$source_release" ]] || {
+              echo "Tag $GITHUB_REF_NAME differs from vers.c ($source_release)." >&2; exit 1;
+            }
+          fi
+          base="rogue_3.6_jec-${source_release}"
+          source_file="${base}.tar.gz"
+          make dist.src DIST_NAME="$base" DIST_FILE="$source_file"
+          test -s "$source_file"
+          tar -tzf "$source_file" | grep -Fx "${base}/.github/workflows/prepare-release.yml"
+          tar -tzf "$source_file" | grep -Fx "${base}/.github/workflows/build-core.yml"
+          tar -tzf "$source_file" | grep -Fx "${base}/Makefile.win"
+          tar -xOzf "$source_file" "${base}/vers.c" | \
+            grep -Fqx "char *release = \"3.6jec.${source_release}\";"
+          sha256sum "$source_file"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-source-tarball
+          path: 'rogue_3.6_jec-*.tar.gz'
+          if-no-files-found: error

@@ -8,6 +8,8 @@ DIST_FILE ?= $(DIST_NAME)-src.tar.gz
 # untracked files, or macOS metadata are copied into the source release.
 DIST_SRC_FILES := \
     .github/workflows/build.yml \
+    .github/workflows/build-core.yml \
+    .github/workflows/prepare-release.yml \
     LICENSE.txt \
     Makefile \
     Makefile.win \
@@ -87,6 +89,8 @@ DIST_SRC_FILES := \
 # Quote Make variables as single POSIX-shell arguments (including spaces).
 dist_shell_quote = '$(subst ','"'"',$(1))'
 
+# Force and verify executable permissions in distributed archives, even if the
+# source was unpacked with permissions stripped by another archiver.
 # Link the finished archive into place exclusively instead of overwriting.
 .PHONY: dist.src
 dist.src:
@@ -133,8 +137,16 @@ dist.src:
 		if [ "$$entry_dir" != '.' ]; then mkdir -p "$$stage/$$entry_dir"; fi; \
 		cp "$$source_dir/$$entry" "$$stage/$$entry"; \
 	done; \
-	chmod +x "$$stage/configure"; \
+	chmod 0755 "$$stage/configure" "$$stage/windows/check-dist-win.sh"; \
 	tmp_archive=$$(mktemp "$$out_dir/.rogue36-src.XXXXXXXX"); \
 	( cd "$$tmp_dir" && tar -czf "$$tmp_archive" "$$name" ); \
+	verify_dir="$$tmp_dir/verify"; \
+	mkdir "$$verify_dir"; \
+	tar -xzf "$$tmp_archive" -C "$$verify_dir"; \
+	for script in configure windows/check-dist-win.sh; do \
+		if [ ! -x "$$verify_dir/$$name/$$script" ]; then \
+			echo "dist.src: missing executable permission in archive: $$script" >&2; exit 1; \
+		fi; \
+	done; \
 	ln "$$tmp_archive" "$$output"; \
 	echo "dist.src: created $$output"

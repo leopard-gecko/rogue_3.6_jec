@@ -1,0 +1,184 @@
+name: Prepare release
+
+# Browser entry point: Actions -> Prepare release -> Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'New release tag (e.g. v009)'
+        type: string
+        required: true
+      target_commit:
+        description: 'Optional full 40-character commit SHA; blank uses the selected branch HEAD'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rogue36-prepare-${{ inputs.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      target_sha: ${{ steps.check.outputs.target_sha }}
+      tag_name: ${{ steps.check.outputs.tag_name }}
+      release_number: ${{ steps.check.outputs.release_number }}
+    steps:
+      - name: Validate tag, target commit, source version and unused release name
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag_name }}
+          REQUESTED_COMMIT: ${{ inputs.target_commit }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]{3}$ ]]; then
+            echo 'Tag must be v followed by exactly three digits (e.g. v009).' >&2
+            exit 1
+          fi
+          number="${TAG#v}"
+          target_sha="$GITHUB_SHA"
+          if [[ -n "$REQUESTED_COMMIT" ]]; then
+            if [[ ! "$REQUESTED_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]; then
+              echo 'Target commit must be a full 40-character SHA-1.' >&2
+              exit 1
+            fi
+            target_sha="${REQUESTED_COMMIT,,}"
+          fi
+          verified_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${target_sha}" --jq '.sha')
+          [[ "$verified_sha" == "$target_sha" ]] || {
+            echo 'Cannot verify the selected commit.' >&2; exit 1;
+          }
+          # Validate the version at the selected commit, not at the workflow HEAD.
+          source_version=$(gh api "repos/${GITHUB_REPOSITORY}/contents/vers.c?ref=${target_sha}" \
+            --jq '.content' | base64 --decode | \
+            sed -n 's/^char \*release = "3\.6jec\.\([0-9][0-9][0-9]\)";$/\1/p')
+          [[ "$source_version" == "$number" ]] || {
+            echo "Requested $TAG does not match vers.c at $target_sha (found $source_version)." >&2
+            exit 1
+          }
+          # matching-refs can return prefixes: compare the complete ref exactly.
+          refs=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+            echo "Tag $TAG already exists; nothing will be changed." >&2
+            exit 1
+          fi
+          releases=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<< "$releases"; then
+            echo "Release $TAG already exists; nothing will be changed." >&2
+            exit 1
+          fi
+          echo "target_sha=$target_sha" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_number=$number" >> "$GITHUB_OUTPUT"
+          echo "Preparing $TAG from $target_sha"
+
+  build:
+    needs: [check]
+    uses: ./.github/workflows/build-core.yml
+    permissions:
+      contents: read
+    with:
+      target_sha: ${{ needs.check.outputs.target_sha }}
+      release_number: ${{ needs.check.outputs.release_number }}
+
+  draft:
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download tested source archive
+        uses: actions/download-artifact@v6
+        with:
+          name: release-source-tarball
+          path: release/source
+      - name: Download tested original Windows ZIP
+        uses: actions/download-artifact@v6
+        with:
+          name: rogue36-windows-release-zip
+          path: release/windows
+      - name: Validate exact release files
+        id: assets
+        env:
+          RELEASE_NUMBER: ${{ needs.check.outputs.release_number }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sources=(release/source/*.tar.gz)
+          windows=(release/windows/*.zip)
+          if (( ${#sources[@]} != 1 || ${#windows[@]} != 1 )); then
+            echo 'Expected one source tar.gz and one Windows distribution ZIP.' >&2; exit 1
+          fi
+          source_file="${sources[0]}"
+          windows_file="${windows[0]}"
+          [[ "$(basename "$source_file")" == "rogue_3.6_jec-${RELEASE_NUMBER}.tar.gz" ]] || exit 1
+          [[ "$(basename "$windows_file")" == "rogue36-windows-${RELEASE_NUMBER}.zip" ]] || exit 1
+          tar -tzf "$source_file" | grep -Fx "rogue_3.6_jec-${RELEASE_NUMBER}/.github/workflows/prepare-release.yml"
+          tar -tzf "$source_file" | grep -Fx "rogue_3.6_jec-${RELEASE_NUMBER}/Makefile.win"
+          tar -xOzf "$source_file" "rogue_3.6_jec-${RELEASE_NUMBER}/vers.c" | \
+            grep -Fqx "char *release = \"3.6jec.${RELEASE_NUMBER}\";"
+          unzip -tq "$windows_file"
+          unzip -Z -1 "$windows_file" | grep -Fx 'Rogue 3.6/rogue36.exe'
+          echo "source_file=$source_file" >> "$GITHUB_OUTPUT"
+          echo "windows_file=$windows_file" >> "$GITHUB_OUTPUT"
+      - name: Recheck unused name and tag the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag_name }}
+          TARGET_SHA: ${{ needs.check.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          refs=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+            echo "Tag $TAG was created elsewhere. No existing ref will be modified." >&2
+            exit 1
+          fi
+          releases=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<< "$releases"; then
+            echo "Release $TAG already exists. No existing Release will be modified." >&2
+            exit 1
+          fi
+          # The Git refs API fails on duplicate names; never force-update a tag.
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f "ref=refs/tags/${TAG}" -f "sha=${TARGET_SHA}" > /dev/null
+          actual_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.sha')
+          [[ "$actual_sha" == "$TARGET_SHA" ]] || {
+            echo 'New tag does not point at the tested commit.' >&2; exit 1;
+          }
+          echo "Created $TAG at $TARGET_SHA"
+      - name: Create draft Release with tested original archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag_name }}
+          RELEASE_NUMBER: ${{ needs.check.outputs.release_number }}
+          TARGET_SHA: ${{ needs.check.outputs.target_sha }}
+          SOURCE_FILE: ${{ steps.assets.outputs.source_file }}
+          WINDOWS_FILE: ${{ steps.assets.outputs.windows_file }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "$SOURCE_FILE" "$WINDOWS_FILE" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --target "$TARGET_SHA" --draft \
+            --title "Rogue 3.6 JEC $RELEASE_NUMBER" \
+            --notes "Rogue 3.6 JEC $RELEASE_NUMBER source and Windows distribution."
+      - name: Show source archive SHA-256 for Homebrew
+        env:
+          SOURCE_FILE: ${{ steps.assets.outputs.source_file }}
+          WINDOWS_FILE: ${{ steps.assets.outputs.windows_file }}
+        run: |
+          set -euo pipefail
+          {
+            echo '### Prepared draft Release assets'
+            echo ''
+            echo 'SHA-256 checksums (source tar.gz for Homebrew Formula):'
+            echo '```text'
+            sha256sum "$SOURCE_FILE" "$WINDOWS_FILE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

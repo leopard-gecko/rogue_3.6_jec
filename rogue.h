@@ -173,9 +173,7 @@ void rogue_build_file_path(char *dst, size_t dstlen, const char *dir, const char
 /*
  * Various constants
  */
-#define	PASSWD	"mTcTtUJ57exqY"
-/* #define PASSWD "mTUPAHIUXEmyQ" */
-/* #define	PASSWD "mTmZcVjBEccKk" */
+#define	PASSWD	"mTmZcVjBEccKk"
 #define BEARTIME 3
 #define SLEEPTIME 5
 #define HEALTIME 30

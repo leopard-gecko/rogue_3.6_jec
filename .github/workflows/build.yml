@@ -1,9 +1,10 @@
-
 name: Build Rogue 3.6 JEC
 
 on:
   push:
     branches: [main]
+    tags:
+      - 'v[0-9]*'
   pull_request:
   workflow_dispatch:
 
@@ -11,98 +12,87 @@ permissions:
   contents: read
 
 jobs:
-  unix:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, name: linux-x64 }
-          - { os: ubuntu-24.04-arm, name: linux-arm64 }
-          - { os: macos-15-intel, name: macos-intel }
-          - { os: macos-15, name: macos-arm64 }
+  # Ordinary CI still builds all four Unix targets and the Windows package.
+  build:
+    uses: ./.github/workflows/build-core.yml
+    permissions:
+      contents: read
 
-    runs-on: ${{ matrix.os }}
-
+  # A manually pushed release tag also produces a draft, as in Rogue 5.3 JEC.
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+    concurrency:
+      group: rogue36-release-${{ github.ref }}
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential libncurses-dev libcrypt-dev
-
-      - name: Configure Linux build
-        if: runner.os == 'Linux'
-        run: sh ./configure --program=rogue36
-
-      - name: Build
-        run: |
-          make PROGRAM=rogue36
-          mkdir -p dist
-          cp rogue36 dist/
-
-      - uses: actions/upload-artifact@v6
+      - name: Download source distribution
+        uses: actions/download-artifact@v6
         with:
-          name: rogue36-${{ matrix.name }}
-          path: dist/rogue36
-          if-no-files-found: error
-
-  windows:
-    runs-on: windows-2025
-
-    defaults:
-      run:
-        shell: msys2 {0}
-
-    steps:
-      - name: Configure Git line endings
-        shell: pwsh
-        run: git config --global core.autocrlf input
-
-      - uses: actions/checkout@v6
-
-      - uses: msys2/setup-msys2@v2
+          name: release-source-tarball
+          path: release/source
+      - name: Download original Windows distribution ZIP
+        uses: actions/download-artifact@v6
         with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            make
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-binutils
-            mingw-w64-ucrt-x86_64-pdcurses
-            zip
-            unzip
-            diffutils
-
-      - name: Verify static PDCurses VT library
-        run: test -s /ucrt64/lib/libpdcurses_vt.a
-
-      - name: Build
+          name: rogue36-windows-release-zip
+          path: release/windows
+      - name: Verify release tag, filenames, and archives
+        id: assets
         run: |
-          make PROGRAM=rogue36
-          test -s rogue36.exe
-
-      - name: Create Windows distribution ZIP
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]{3}$ ]] || {
+            echo 'Release tag must be v followed by exactly three digits.' >&2; exit 1;
+          }
+          number="${GITHUB_REF_NAME#v}"
+          shopt -s nullglob
+          sources=(release/source/*.tar.gz)
+          windows=(release/windows/*.zip)
+          if (( ${#sources[@]} != 1 || ${#windows[@]} != 1 )); then
+            echo 'Expected exactly one source tar.gz and one Windows ZIP.' >&2; exit 1
+          fi
+          source_file="${sources[0]}"
+          windows_file="${windows[0]}"
+          [[ "$(basename "$source_file")" == "rogue_3.6_jec-${number}.tar.gz" ]] || exit 1
+          [[ "$(basename "$windows_file")" == "rogue36-windows-${number}.zip" ]] || exit 1
+          tar -tzf "$source_file" | grep -Fx "rogue_3.6_jec-${number}/.github/workflows/prepare-release.yml"
+          tar -xOzf "$source_file" "rogue_3.6_jec-${number}/vers.c" | \
+            grep -Fqx "char *release = \"3.6jec.${number}\";"
+          unzip -tq "$windows_file"
+          unzip -Z -1 "$windows_file" | grep -Fx 'Rogue 3.6/rogue36.exe'
+          echo "source_file=$source_file" >> "$GITHUB_OUTPUT"
+          echo "windows_file=$windows_file" >> "$GITHUB_OUTPUT"
+          echo "release_number=$number" >> "$GITHUB_OUTPUT"
+      - name: Create draft Release with validated original archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SOURCE_FILE: ${{ steps.assets.outputs.source_file }}
+          WINDOWS_FILE: ${{ steps.assets.outputs.windows_file }}
+          RELEASE_NUMBER: ${{ steps.assets.outputs.release_number }}
         run: |
-          make dist.win
-          test -s rogue36_007_windows.zip
-
-      - name: Validate packaged ZIP, DLL dependencies and language/score behavior
-        run: sh windows/check-dist-win.sh rogue36_007_windows.zip
-
-      # upload-artifact already wraps artifacts in a ZIP when downloaded.
-      # Unpack the release ZIP first so its Rogue 3.6/ directory is the
-      # artifact root; the original release ZIP remains available unchanged.
-      - name: Prepare single-extraction Windows artifact
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Existing Releases are never modified." >&2
+            exit 1
+          fi
+          gh release create "$TAG" "$SOURCE_FILE" "$WINDOWS_FILE" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Rogue 3.6 JEC $RELEASE_NUMBER" \
+            --notes "Rogue 3.6 JEC $RELEASE_NUMBER source and Windows distribution."
+      - name: Show SHA-256 of release assets
+        env:
+          SOURCE_FILE: ${{ steps.assets.outputs.source_file }}
+          WINDOWS_FILE: ${{ steps.assets.outputs.windows_file }}
         run: |
-          mkdir -p dist-artifact
-          unzip -q rogue36_007_windows.zip -d dist-artifact
-          test -s 'dist-artifact/Rogue 3.6/rogue36.exe'
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: rogue36-windows-ucrt64
-          path: dist-artifact/
-          if-no-files-found: error
-
+          set -euo pipefail
+          {
+            echo '### Draft Release assets'
+            echo '```text'
+            sha256sum "$SOURCE_FILE" "$WINDOWS_FILE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
