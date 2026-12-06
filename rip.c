@@ -29,6 +29,7 @@
 #endif
 #include "mach_dep.h"
 #include "rogue.h"
+extern char encstr[];
 
 /* The score file itself is the lock target; do not create .lock files.
  * Keep the lock only while reading and writing the score data. */
@@ -124,19 +125,280 @@ static void rogue_score_lock_release(FILE *outf)
 }
 #endif /* _WIN32 */
 
-/* Commit while locked and flush before making the score file available to
- * another process.  Leave the existing on-disk score layout unchanged. */
-static void rogue_score_commit(FILE *outf, char *data, unsigned int size)
+/* Berkeley kept ten scores.  Accept the old 20-entry JEC file only to
+ * preserve its complete contents before shortening it to ten entries.  The
+ * record layout and original XOR encoding are deliberately unchanged. */
+#define ROGUE_SCORE_OLD_TOP 20
+struct sc_ent {
+    int sc_score;
+    char sc_name[80];
+    int sc_flags;
+    int sc_level;
+    int sc_uid;
+    char sc_monster;
+};
+
+static int rogue_score_sync(int fd)
+{
+#ifdef _WIN32
+    return _commit(fd) == 0;
+#else
+    return fsync(fd) == 0;
+#endif
+}
+
+static int rogue_score_resize(int fd, unsigned long size)
+{
+#ifdef _WIN32
+    return _chsize_s(fd, size) == 0;
+#else
+    return ftruncate(fd, (off_t)size) == 0;
+#endif
+}
+
+static void rogue_score_error(const char *detail)
+{
+    fprintf(stderr, "%s: %s\n",
+            JSTR("スコアファイルを安全に処理できませんでした",
+                 "Cannot safely process score file"), detail);
+}
+
+/* Check file length *before* decoding.  encread() decodes beyond a short
+ * read, so never call it on an unvalidated score file. */
+static int rogue_score_load(FILE *in, struct sc_ent scores[NUMTOP],
+                            unsigned char old_raw[ROGUE_SCORE_OLD_TOP *
+                                                  sizeof(struct sc_ent)],
+                            int *old_format)
+{
+    long length;
+    size_t i, n, count;
+    int previous = 0;
+    char *key;
+    struct sc_ent decoded[ROGUE_SCORE_OLD_TOP];
+    unsigned char *plain = (unsigned char *)decoded;
+
+    *old_format = FALSE;
+    memset(scores, 0, NUMTOP * sizeof(*scores));
+    if (fseek(in, 0L, SEEK_END) != 0 || (length = ftell(in)) < 0 ||
+        fseek(in, 0L, SEEK_SET) != 0)
+        return FALSE;
+    if (length == 0)
+        return TRUE;
+    if (length == (long)(NUMTOP * sizeof(struct sc_ent)))
+        count = NUMTOP;
+    else if (length == (long)(ROGUE_SCORE_OLD_TOP * sizeof(struct sc_ent)))
+        count = ROGUE_SCORE_OLD_TOP;
+    else
+        return FALSE;
+
+    n = count * sizeof(struct sc_ent);
+    if (fread(old_raw, 1, n, in) != n || ferror(in))
+        return FALSE;
+    memcpy(decoded, old_raw, n);
+    key = encstr;
+    for (i = 0; i < n; i++)
+    {
+        plain[i] ^= (unsigned char)*key++;
+        if (*key == '\0')
+            key = encstr;
+    }
+    /* No padding or names may be trusted until the complete scoreboard is
+     * validated.  Empty entries have historically arbitrary filler bytes. */
+    for (i = 0; i < count; i++)
+    {
+        struct sc_ent *entry = &decoded[i];
+        if (entry->sc_score < 0 ||
+            (entry->sc_score != 0 &&
+             (memchr(entry->sc_name, '\0', sizeof entry->sc_name) == NULL ||
+              entry->sc_flags < 0 || entry->sc_flags > 2 ||
+              (entry->sc_flags == 0 &&
+               !((entry->sc_monster >= 'A' && entry->sc_monster <= 'Z') ||
+                 entry->sc_monster == 'a' || entry->sc_monster == 'b' ||
+                 entry->sc_monster == 'd')))))
+            return FALSE;
+        if (i != 0 && entry->sc_score > previous)
+            return FALSE;
+        previous = entry->sc_score;
+    }
+    memcpy(scores, decoded, NUMTOP * sizeof(*scores));
+    *old_format = count == ROGUE_SCORE_OLD_TOP;
+    return TRUE;
+}
+
+/* On Unix, persist the newly created backup's directory entry before the
+ * old score file is truncated.  File fsync alone does not ensure the name
+ * survives a sudden power loss. */
+static int rogue_score_sync_backup_directory(const char *backup)
+{
+#ifdef _WIN32
+    (void)backup;
+    return TRUE; /* _commit covers file data; Windows manages directory metadata. */
+#else
+    char dirname[1100];
+    const char *slash = strrchr(backup, '/');
+    size_t length = slash == NULL ? 0 : (size_t)(slash - backup);
+    int dirfd, ok;
+    if (length >= sizeof dirname)
+        return FALSE;
+    if (slash == NULL)
+        strcpy(dirname, ".");
+    else if (length == 0)
+        strcpy(dirname, "/");
+    else
+    {
+        memcpy(dirname, backup, length);
+        dirname[length] = '\0';
+    }
+    dirfd = open(dirname, O_RDONLY
+#ifdef O_DIRECTORY
+                 | O_DIRECTORY
+#endif
+                 );
+    if (dirfd < 0)
+        return FALSE;
+    ok = fsync(dirfd) == 0;
+    if (close(dirfd) != 0)
+        ok = FALSE;
+    return ok;
+#endif
+}
+
+/* Copy the original encrypted 20-entry file to a new, never-overwritten name
+ * in the same directory.  It contains *all* 20 records for rollback. */
+static int rogue_score_backup(const char *score_path, const unsigned char *raw,
+                              size_t length, char *backup, size_t backup_size)
+{
+    int fd = -1, attempt, wrote, ok;
+    FILE *verify;
+    unsigned char check[ROGUE_SCORE_OLD_TOP * sizeof(struct sc_ent)];
+    size_t done;
+    for (attempt = 0; attempt < 1000; attempt++)
+    {
+        int n = (attempt == 0)
+            ? snprintf(backup, backup_size, "%s.bak20", score_path)
+            : snprintf(backup, backup_size, "%s.bak20.%d", score_path,
+                       attempt);
+        if (n < 0 || (size_t)n >= backup_size)
+            return FALSE;
+#ifdef _WIN32
+        {
+            wchar_t *wide = rogue_windows_utf8_to_wide(backup);
+            if (wide == NULL)
+                return FALSE;
+            fd = _wopen(wide, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, 0600);
+            free(wide);
+        }
+#else
+        fd = open(backup, O_WRONLY | O_CREAT | O_EXCL, 0600);
+#endif
+        if (fd >= 0)
+            break;
+        if (errno != EEXIST)
+            return FALSE;
+    }
+    if (fd < 0)
+        return FALSE;
+    done = 0;
+    ok = TRUE;
+    while (done < length)
+    {
+#ifdef _WIN32
+        wrote = _write(fd, raw + done, (unsigned int)(length - done));
+#else
+        wrote = (int)write(fd, raw + done, length - done);
+#endif
+        if (wrote <= 0)
+        {
+            ok = FALSE;
+            break;
+        }
+        done += (size_t)wrote;
+    }
+    if (ok)
+        ok = rogue_score_sync(fd);
+    if (close(fd) != 0)
+        ok = FALSE;
+    if (ok)
+    {
+#ifdef _WIN32
+        verify = rogue_windows_fopen_utf8(backup, "rb");
+#else
+        verify = fopen(backup, "rb");
+#endif
+        if (verify == NULL)
+            ok = FALSE;
+        else
+        {
+            ok = fread(check, 1, length, verify) == length &&
+                 fgetc(verify) == EOF && memcmp(raw, check, length) == 0;
+            if (fclose(verify) != 0)
+                ok = FALSE;
+        }
+    }
+    if (ok)
+        ok = rogue_score_sync_backup_directory(backup);
+    if (!ok)
+    {
+#ifdef _WIN32
+        (void)rogue_windows_unlink_utf8(backup);
+#else
+        (void)unlink(backup);
+#endif
+    }
+    return ok;
+}
+
+/* Shrink the *locked inode*, not an unprotected replacement pathname.  A
+ * fully synced and verified backup must exist before this call. */
+static int rogue_score_migrate(FILE *outf, const char *score_path,
+                               const unsigned char *old_raw)
+{
+    char backup[1100];
+    int fd = fileno(outf);
+    unsigned long new_size = (unsigned long)(NUMTOP * sizeof(struct sc_ent));
+    unsigned long old_size = (unsigned long)(ROGUE_SCORE_OLD_TOP * sizeof(struct sc_ent));
+    int good;
+    if (!rogue_score_backup(score_path, old_raw, old_size,
+                            backup, sizeof backup))
+    {
+        rogue_score_error(JSTR("旧20件ファイルのバックアップに失敗しました。",
+                                "Cannot back up original 20-entry scores."));
+        return FALSE;
+    }
+    good = fflush(outf) == 0 && rogue_score_resize(fd, new_size) &&
+           rogue_score_sync(fd) && fseek(outf, 0L, SEEK_END) == 0 &&
+           ftell(outf) == (long)new_size;
+    if (!good)
+    {
+        /* Best-effort rollback; the independent backup is never touched. */
+        if (fseek(outf, 0L, SEEK_SET) == 0 &&
+            fwrite(old_raw, 1, old_size, outf) == old_size &&
+            fflush(outf) == 0 && rogue_score_resize(fd, old_size))
+            (void)rogue_score_sync(fd);
+        rogue_score_error(JSTR("旧スコアの移行に失敗しました。バックアップを確認してください。",
+                                "Score migration failed; retain the backup."));
+        return FALSE;
+    }
+    return fseek(outf, 0L, SEEK_SET) == 0;
+}
+
+/* Score writes are always complete 10-record files, with the same original
+ * encryption and a flush+truncate+sync before releasing the lock. */
+static int rogue_score_commit(FILE *outf, char *data, unsigned int size)
 {
     int ok = fseek(outf, 0L, SEEK_SET) == 0;
     if (ok)
     {
         encwrite(data, size, outf);
-        ok = fflush(outf) == 0 && !ferror(outf);
+        ok = !ferror(outf) && fflush(outf) == 0;
     }
+    if (ok)
+        ok = rogue_score_resize(fileno(outf), size) &&
+             rogue_score_sync(fileno(outf));
     if (!ok)
-        fprintf(stderr, "%s\n", JSTR("スコアを書き込めませんでした。",
-                                      "Could not save the score."));
+        rogue_score_error(JSTR("スコアを書き込めませんでした。",
+                                "Could not save the score."));
+    return ok;
 }
 
 
@@ -279,14 +541,7 @@ score_clear_plain_screen(int flags)
 /* VARARGS2 */
 void score(int amount, int flags, char monst)
 {
-    static struct sc_ent {
-	int sc_score;
-	char sc_name[80];
-	int sc_flags;
-	int sc_level;
-	int sc_uid;
-	char sc_monster;
-    } top_ten[NUMTOP];
+    struct sc_ent top_ten[NUMTOP];
     register struct sc_ent *scp;
     register int i;
     register struct sc_ent *sc2;
@@ -296,7 +551,10 @@ void score(int amount, int flags, char monst)
     register int fd;
     char score_path[1024];
     struct sc_ent deleted[NUMTOP];
+    unsigned char old_raw[ROGUE_SCORE_OLD_TOP * sizeof(struct sc_ent)];
     int deleted_count = 0;
+    int old_format = FALSE;
+    int readonly = flags == -1;
     static char *reason[] = {
 	"killed",
 	"quit",
@@ -324,34 +582,53 @@ void score(int amount, int flags, char monst)
             prflags = 2;
     }
 
-    /* Open the scoreboard itself.  Exclusive first creation avoids a race
-     * between two processes starting with no score file. */
+    /* A standalone -s is read-only: no creation, migration, or rewrites. */
     rogue_build_file_path(score_path, sizeof score_path, SCOREDIR, SCOREFILE);
+    memset(top_ten, 0, sizeof top_ten);
 #ifdef _WIN32
     {
         wchar_t *wide_score_path = rogue_windows_utf8_to_wide(score_path);
-        fd = wide_score_path != NULL
-            ? _wopen(wide_score_path, O_RDWR | O_CREAT | O_EXCL | O_BINARY,
-                     0600)
-            : -1;
-        if (fd < 0 && errno == EEXIST && wide_score_path != NULL)
-            fd = _wopen(wide_score_path, O_RDWR | O_BINARY, 0600);
+        if (wide_score_path == NULL)
+            return;
+        if (readonly)
+            fd = _wopen(wide_score_path, O_RDONLY | O_BINARY, 0600);
+        else
+        {
+            fd = _wopen(wide_score_path,
+                        O_RDWR | O_CREAT | O_EXCL | O_BINARY, 0600);
+            if (fd < 0 && errno == EEXIST)
+                fd = _wopen(wide_score_path, O_RDWR | O_BINARY, 0600);
+        }
         free(wide_score_path);
     }
-    if (fd < 0)
-        return;
-    outf = _fdopen(fd, "r+b");
 #else
-    fd = open(score_path, O_RDWR | O_CREAT | O_EXCL, 0600);
-    if (fd < 0 && errno == EEXIST)
-        fd = open(score_path, O_RDWR);
+    if (readonly)
+        fd = open(score_path, O_RDONLY);
+    else
+    {
+        fd = open(score_path, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (fd < 0 && errno == EEXIST)
+            fd = open(score_path, O_RDWR);
+    }
+#endif
     if (fd < 0)
+    {
+        if (readonly && errno == ENOENT)
+            goto display_scores;
+        rogue_score_error(JSTR("スコアファイルを開けませんでした。",
+                                "Could not open score file."));
         return;
-    outf = fdopen(fd, "r+b");
+    }
+#ifdef _WIN32
+    outf = _fdopen(fd, readonly ? "rb" : "r+b");
+#else
+    outf = fdopen(fd, readonly ? "rb" : "r+b");
 #endif
     if (outf == NULL)
     {
         close(fd);
+        rogue_score_error(JSTR("スコアファイルを開けませんでした。",
+                                "Could not open score file."));
         return;
     }
     if (!rogue_score_lock_acquire(outf))
@@ -362,19 +639,21 @@ void score(int amount, int flags, char monst)
         fclose(outf);
         return;
     }
-
-    for (scp = top_ten; scp < &top_ten[NUMTOP]; scp++)
+    if (!rogue_score_load(outf, top_ten, old_raw, &old_format))
     {
-	scp->sc_score = 0;
-	for (i = 0; i < 80; i++)
-	    scp->sc_name[i] = rnd(255);
-	scp->sc_flags = RN;
-	scp->sc_level = RN;
-	scp->sc_monster = RN;
-	scp->sc_uid = RN;
+        rogue_score_error(JSTR("スコアの形式が不正です。ファイルは変更していません。",
+                                "Invalid score format; file was not changed."));
+        rogue_score_lock_release(outf);
+        fclose(outf);
+        return;
     }
-
-    encread((char *) top_ten, sizeof top_ten, fd);
+    if (old_format && !readonly &&
+        !rogue_score_migrate(outf, score_path, old_raw))
+    {
+        rogue_score_lock_release(outf);
+        fclose(outf);
+        return;
+    }
     /*
      * Insert her in list if need be
      */
@@ -407,19 +686,26 @@ void score(int amount, int flags, char monst)
      * editing uses a second, freshly locked read after collecting deletions. */
     if (prflags != 2)
     {
-        rogue_score_commit(outf, (char *)top_ten, sizeof top_ten);
+        int saved = TRUE;
+        if (!readonly)
+            saved = rogue_score_commit(outf, (char *)top_ten,
+                                       sizeof top_ten);
         rogue_score_lock_release(outf);
-        fclose(outf);
+        if (fclose(outf) != 0)
+            saved = FALSE;
         outf = NULL;
+        if (!saved)
+        {
+            rogue_score_error(JSTR("スコア保存が完了していません。",
+                                    "Score was not saved successfully."));
+            return;
+        }
     }
     else
-    {
         rogue_score_lock_release(outf);
-    }
 
-    /*
-     * Print the list
-     */
+    /* Print the list, including an empty list if -s found no file. */
+display_scores:
     score_clear_plain_screen(flags);
     if (jrogue_lang_is_japanese)
 	printf("\nトップ%dの冒険者:\n    得点 名前\n", NUMTOP);
@@ -506,8 +792,10 @@ void score(int amount, int flags, char monst)
         {
             struct sc_ent latest[NUMTOP];
             int di, j, k, modified = FALSE;
-            if (fseek(outf, 0L, SEEK_SET) == 0 &&
-                encread((char *)latest, sizeof latest, fd) == sizeof latest)
+            int latest_old = FALSE;
+            unsigned char latest_raw[ROGUE_SCORE_OLD_TOP * sizeof(struct sc_ent)];
+            if (rogue_score_load(outf, latest, latest_raw, &latest_old) &&
+                !latest_old)
             {
                 for (di = 0; di < deleted_count; di++)
                     for (j = 0; j < NUMTOP; j++)

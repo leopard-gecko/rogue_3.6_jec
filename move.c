@@ -294,8 +294,6 @@ int be_trapped(coord *tc)
 		arrow->o_pos = hero;
 		/* BUG FIX!  This fixes the infamous "arrow bug". */
 		arrow->o_hplus = arrow->o_dplus = 0;
-		if (rnd(100) < 15)
-		    arrow->o_hplus += rnd(3)+1;
 		/* End of BUG FIX! */
 		fall(item, FALSE);
 	    }

@@ -14,7 +14,7 @@
 #endif
 #define SCOREFILE ROGUE_SCOREFILE
 #define SCOREDIR ROGUE_SCOREDIR
-#define	NUMTOP		20
+#define	NUMTOP		10
 
 /*
  * Variables for checking to make sure the system isn't too loaded

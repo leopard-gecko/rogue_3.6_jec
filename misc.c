@@ -330,6 +330,7 @@ void add_haste(bool potion)
 	msg(JSTR("消耗して気絶した。", "You faint from exhaustion."));
 	no_command += rnd(8);
 	extinguish(nohaste);
+	player.t_flags &= ~ISHASTE;
     }
     else
     {
