@@ -1,7 +1,7 @@
 #!/bin/sh
 # Validate the distributable Windows ZIP produced by "make dist.win".
 # Run in the repository root under MSYS2 UCRT64:
-#   sh windows/check-dist-win.sh rogue36_007_windows.zip
+#   sh windows/check-dist-win.sh rogue36_009_windows.zip
 # Never modifies the source guides or uses existing player data files.
 set -eu
 
