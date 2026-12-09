@@ -166,6 +166,8 @@ jobs:
           tar -tzf "$source_file" | grep -Fx "${base}/.github/workflows/prepare-release.yml"
           tar -tzf "$source_file" | grep -Fx "${base}/.github/workflows/build-core.yml"
           tar -tzf "$source_file" | grep -Fx "${base}/Makefile.win"
+          tar -tzf "$source_file" | grep -Fx "${base}/scripts/generate-homebrew-formula.py"
+          tar -tzf "$source_file" | grep -Fx "${base}/homebrew/templates/rogue36.rb.in"
           tar -xOzf "$source_file" "${base}/vers.c" | \
             grep -Fqx "char *release = \"3.6jec.${source_release}\";"
           sha256sum "$source_file"

@@ -1,0 +1,18 @@
+class Rogue36 < Formula
+  desc "Rogue 3.6 with Japanese/English and modern terminal support"
+  homepage "https://github.com/leopard-gecko/rogue_3.6_jec"
+  url "@SOURCE_URL@"
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  def install
+    system "./configure", "--prefix=#{prefix}", "--program=rogue36"
+    system "make", "install"
+
+    doc.install Dir["README*.md", "rogue_*.txt", "rogue_*.html", "LICENSE*"]
+  end
+
+  test do
+    system "#{bin}/rogue36", "-s"
+  end
+end

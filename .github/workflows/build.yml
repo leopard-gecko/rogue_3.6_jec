@@ -31,6 +31,11 @@ jobs:
       group: rogue36-release-${{ github.ref }}
       cancel-in-progress: false
     steps:
+      - name: Checkout the tested source for Homebrew Formula template
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Download source distribution
         uses: actions/download-artifact@v6
         with:
@@ -59,7 +64,17 @@ jobs:
           windows_file="${windows[0]}"
           [[ "$(basename "$source_file")" == "rogue_3.6_jec-${number}.tar.gz" ]] || exit 1
           [[ "$(basename "$windows_file")" == "rogue36-windows-${number}.zip" ]] || exit 1
-          tar -tzf "$source_file" | grep -Fx "rogue_3.6_jec-${number}/.github/workflows/prepare-release.yml"
+          contents=$(tar -tzf "$source_file")
+          for item in .github/workflows/build.yml \
+                      .github/workflows/build-core.yml \
+                      .github/workflows/prepare-release.yml \
+                      Makefile.win \
+                      scripts/generate-homebrew-formula.py \
+                      homebrew/templates/rogue36.rb.in; do
+            grep -Fxq "rogue_3.6_jec-${number}/$item" <<< "$contents" || {
+              echo "Source archive is missing $item." >&2; exit 1;
+            }
+          done
           tar -xOzf "$source_file" "rogue_3.6_jec-${number}/vers.c" | \
             grep -Fqx "char *release = \"3.6jec.${number}\";"
           unzip -tq "$windows_file"
@@ -67,6 +82,17 @@ jobs:
           echo "source_file=$source_file" >> "$GITHUB_OUTPUT"
           echo "windows_file=$windows_file" >> "$GITHUB_OUTPUT"
           echo "release_number=$number" >> "$GITHUB_OUTPUT"
+      - name: Generate and validate Homebrew Formula
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          SOURCE_FILE: ${{ steps.assets.outputs.source_file }}
+        run: |
+          set -euo pipefail
+          python3 scripts/generate-homebrew-formula.py \
+            --tag "$RELEASE_TAG" \
+            --source "$SOURCE_FILE" \
+            --output-dir homebrew-formulas
+          ruby -c homebrew-formulas/rogue36.rb
       - name: Create draft Release with validated original archives
         env:
           GH_TOKEN: ${{ github.token }}
@@ -84,6 +110,13 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "Rogue 3.6 JEC $RELEASE_NUMBER" \
             --notes "Rogue 3.6 JEC $RELEASE_NUMBER source and Windows distribution."
+      # The Formula is an Actions artifact; publishing it to homebrew-game is manual.
+      - name: Upload Homebrew Formula as an Actions artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: homebrew-formula-${{ github.ref_name }}
+          path: homebrew-formulas/
+          if-no-files-found: error
       - name: Show SHA-256 of release assets
         env:
           SOURCE_FILE: ${{ steps.assets.outputs.source_file }}
@@ -92,7 +125,17 @@ jobs:
           set -euo pipefail
           {
             echo '### Draft Release assets'
+            echo ''
+            echo 'Source tar.gz (for Homebrew Formula):'
             echo '```text'
-            sha256sum "$SOURCE_FILE" "$WINDOWS_FILE"
+            sha256sum "$SOURCE_FILE"
+            echo '```'
+            echo ''
+            echo 'Homebrew Formula rogue36.rb is in this Actions run under Artifacts.'
+            echo 'Publish the draft Release before updating homebrew-game.'
+            echo ''
+            echo 'Original Windows ZIP:'
+            echo '```text'
+            sha256sum "$WINDOWS_FILE"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

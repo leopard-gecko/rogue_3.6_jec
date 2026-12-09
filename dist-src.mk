@@ -29,6 +29,7 @@ DIST_SRC_FILES := \
     fight.c \
     getpass.c \
     globals.c \
+    homebrew/templates/rogue36.rb.in \
     init.c \
     io.c \
     jec/language.c \
@@ -63,6 +64,7 @@ DIST_SRC_FILES := \
     rogue_ja.html \
     rogue_ja.txt \
     rooms.c \
+    scripts/generate-homebrew-formula.py \
     save.c \
     scrolls.c \
     sticks.c \
