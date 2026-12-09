@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (test existing v009, or prepare a new version)'
+        description: 'Release tag (test current v009, or prepare new v010)'
         type: string
         required: true
       target_commit:
@@ -60,14 +60,8 @@ jobs:
           [[ "$verified_sha" == "$target_sha" ]] || {
             echo 'Cannot verify the selected commit.' >&2; exit 1;
           }
-          # Validate the version at the selected commit, not at the workflow HEAD.
-          source_version=$(gh api "repos/${GITHUB_REPOSITORY}/contents/vers.c?ref=${target_sha}" \
-            --jq '.content' | base64 --decode | \
-            sed -n 's/^char \*release = "3\.6jec\.\([0-9][0-9][0-9]\)";$/\1/p')
-          [[ "$source_version" == "$number" ]] || {
-            echo "Requested $TAG does not match vers.c at $target_sha (found $source_version)." >&2
-            exit 1
-          }
+          # Distribution tags do not have to match the fixed in-game version.
+          # Verify vers.c in the selected checkout before building.
           if [[ "$TEST_MODE" == 'true' ]]; then
             # Permit testing a version whose tag and Release are already public.
             # Absolutely no tag or Release is created or modified in test mode.
@@ -89,6 +83,18 @@ jobs:
           echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
           echo "release_number=$number" >> "$GITHUB_OUTPUT"
           echo "Preparing $TAG from $target_sha"
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.check.outputs.target_sha }}
+
+      - name: Verify fixed game version
+        run: |
+          set -euo pipefail
+          grep -Fxq 'char *release = "3.6jec";' vers.c || {
+            echo 'vers.c must declare the fixed game version 3.6jec.' >&2
+            exit 1
+          }
 
   build:
     needs: [check]
@@ -125,8 +131,6 @@ jobs:
           path: release/windows
       - name: Validate exact release files
         id: assets
-        env:
-          RELEASE_NUMBER: ${{ needs.check.outputs.release_number }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -137,8 +141,8 @@ jobs:
           fi
           source_file="${sources[0]}"
           windows_file="${windows[0]}"
-          [[ "$(basename "$source_file")" == "rogue_3.6_jec-${RELEASE_NUMBER}.tar.gz" ]] || exit 1
-          [[ "$(basename "$windows_file")" == "rogue36-windows-${RELEASE_NUMBER}.zip" ]] || exit 1
+          [[ "$(basename "$source_file")" == "rogue_3.6_jec-src.tar.gz" ]] || exit 1
+          [[ "$(basename "$windows_file")" == "rogue36-windows.zip" ]] || exit 1
           contents=$(tar -tzf "$source_file")
           for item in .github/workflows/build.yml \
                       .github/workflows/build-core.yml \
@@ -146,12 +150,12 @@ jobs:
                       Makefile.win \
                       scripts/generate-homebrew-formula.py \
                       homebrew/templates/rogue36.rb.in; do
-            grep -Fxq "rogue_3.6_jec-${RELEASE_NUMBER}/$item" <<< "$contents" || {
+            grep -Fxq "rogue_3.6_jec/$item" <<< "$contents" || {
               echo "Source archive is missing $item." >&2; exit 1;
             }
           done
-          tar -xOzf "$source_file" "rogue_3.6_jec-${RELEASE_NUMBER}/vers.c" | \
-            grep -Fqx "char *release = \"3.6jec.${RELEASE_NUMBER}\";"
+          tar -xOzf "$source_file" "rogue_3.6_jec/vers.c" | \
+            grep -Fqx 'char *release = "3.6jec";'
           unzip -tq "$windows_file"
           unzip -Z -1 "$windows_file" | grep -Fx 'Rogue 3.6/rogue36.exe'
           echo "source_file=$source_file" >> "$GITHUB_OUTPUT"

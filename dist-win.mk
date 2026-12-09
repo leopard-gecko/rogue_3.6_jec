@@ -2,7 +2,8 @@
 # The README and HTML guides are the original end-user documents from the
 # published GitHub Release; TXT guides are adapted on the fly.
 # Source guides and platform READMEs stay untouched.
-DIST_WIN_NAME ?= rogue36_009_windows
+# The ZIP filename is independent of the GitHub release tag.
+DIST_WIN_NAME ?= rogue36-windows
 DIST_WIN_FILE ?= $(DIST_WIN_NAME).zip
 
 # make dist.win uses rogue36.exe by default even though plain make builds

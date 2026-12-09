@@ -78,25 +78,9 @@ jobs:
             diffutils
       - name: Verify static PDCurses VT library
         run: test -s /ucrt64/lib/libpdcurses_vt.a
-      - name: Determine release number and check source version
-        env:
-          REQUESTED_RELEASE: ${{ inputs.release_number }}
+      - name: Verify fixed game version
         run: |
-          set -euo pipefail
-          source_release=$(sed -n 's/^char \*release = "3\.6jec\.\([0-9][0-9][0-9]\)";$/\1/p' vers.c)
-          [[ "$source_release" =~ ^[0-9]{3}$ ]] || {
-            echo 'Cannot determine the three-digit release number in vers.c.' >&2; exit 1;
-          }
-          if [[ -n "$REQUESTED_RELEASE" && "$REQUESTED_RELEASE" != "$source_release" ]]; then
-            echo "Requested release $REQUESTED_RELEASE differs from vers.c ($source_release)." >&2
-            exit 1
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == 'push' && "${GITHUB_REF_TYPE:-}" == 'tag' ]]; then
-            [[ "$GITHUB_REF_NAME" == "v$source_release" ]] || {
-              echo "Tag $GITHUB_REF_NAME differs from vers.c ($source_release)." >&2; exit 1;
-            }
-          fi
-          echo "JEC_RELEASE=$source_release" >> "$GITHUB_ENV"
+          grep -Fxq 'char *release = "3.6jec";' vers.c
       - name: Build
         run: |
           make PROGRAM=rogue36
@@ -104,8 +88,8 @@ jobs:
       - name: Create Windows distribution ZIP
         run: |
           set -euo pipefail
-          make dist.win DIST_WIN_NAME="rogue36-windows-${JEC_RELEASE}"
-          WIN_ZIP="rogue36-windows-${JEC_RELEASE}.zip"
+          make dist.win
+          WIN_ZIP="rogue36-windows.zip"
           test -s "$WIN_ZIP"
           echo "WIN_ZIP=$WIN_ZIP" >> "$GITHUB_ENV"
       - name: Validate packaged ZIP, DLL dependencies and language/score behavior
@@ -141,38 +125,36 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.target_sha || github.sha }}
-      - name: Check source version and build source distribution
-        env:
-          REQUESTED_RELEASE: ${{ inputs.release_number }}
+      - name: Verify fixed version and build source distribution
         run: |
           set -euo pipefail
-          source_release=$(sed -n 's/^char \*release = "3\.6jec\.\([0-9][0-9][0-9]\)";$/\1/p' vers.c)
-          [[ "$source_release" =~ ^[0-9]{3}$ ]] || {
-            echo 'Cannot determine the three-digit release number in vers.c.' >&2; exit 1;
+          grep -Fxq 'char *release = "3.6jec";' vers.c || {
+            echo 'vers.c must declare the fixed game version 3.6jec.' >&2; exit 1;
           }
-          if [[ -n "$REQUESTED_RELEASE" && "$REQUESTED_RELEASE" != "$source_release" ]]; then
-            echo "Requested release $REQUESTED_RELEASE differs from vers.c ($source_release)." >&2
-            exit 1
-          fi
           if [[ "$GITHUB_EVENT_NAME" == 'push' && "${GITHUB_REF_TYPE:-}" == 'tag' ]]; then
-            [[ "$GITHUB_REF_NAME" == "v$source_release" ]] || {
-              echo "Tag $GITHUB_REF_NAME differs from vers.c ($source_release)." >&2; exit 1;
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]{3}$ ]] || {
+              echo 'Release tag must be v followed by exactly three digits.' >&2; exit 1;
             }
           fi
-          base="rogue_3.6_jec-${source_release}"
-          source_file="${base}.tar.gz"
-          make dist.src DIST_NAME="$base" DIST_FILE="$source_file"
+          make dist.src
+          source_file="rogue_3.6_jec-src.tar.gz"
           test -s "$source_file"
-          tar -tzf "$source_file" | grep -Fx "${base}/.github/workflows/prepare-release.yml"
-          tar -tzf "$source_file" | grep -Fx "${base}/.github/workflows/build-core.yml"
-          tar -tzf "$source_file" | grep -Fx "${base}/Makefile.win"
-          tar -tzf "$source_file" | grep -Fx "${base}/scripts/generate-homebrew-formula.py"
-          tar -tzf "$source_file" | grep -Fx "${base}/homebrew/templates/rogue36.rb.in"
-          tar -xOzf "$source_file" "${base}/vers.c" | \
-            grep -Fqx "char *release = \"3.6jec.${source_release}\";"
+          contents=$(tar -tzf "$source_file")
+          for item in .github/workflows/build.yml \
+                      .github/workflows/build-core.yml \
+                      .github/workflows/prepare-release.yml \
+                      Makefile.win \
+                      scripts/generate-homebrew-formula.py \
+                      homebrew/templates/rogue36.rb.in; do
+            grep -Fxq "rogue_3.6_jec/$item" <<< "$contents" || {
+              echo "Source archive is missing $item." >&2; exit 1;
+            }
+          done
+          tar -xOzf "$source_file" "rogue_3.6_jec/vers.c" | \
+            grep -Fqx 'char *release = "3.6jec";'
           sha256sum "$source_file"
       - uses: actions/upload-artifact@v6
         with:
           name: release-source-tarball
-          path: 'rogue_3.6_jec-*.tar.gz'
+          path: 'rogue_3.6_jec-src.tar.gz'
           if-no-files-found: error

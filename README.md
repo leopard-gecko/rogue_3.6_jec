@@ -8,6 +8,10 @@ Rogueは、1980年頃に誕生した、文字や記号で描かれる迷宮を�
 
 *Rogue 3.6 JEC is a modified edition of Rogue 3.6, a representative early version of Rogue. It preserves the original gameplay as closely as possible while adding Japanese/English language switching, UTF-8 text support, improvements to display and save handling, and compatibility with modern operating systems.*
 
+ゲーム内のバージョン表示は `3.6jec` で固定し、配布番号はGitHub Releaseのタグ（例：`v010`）で管理します。ソース配布名は `rogue_3.6_jec-src.tar.gz`、Windows配布名は `rogue36-windows.zip` です。
+
+*The in-game version stays at `3.6jec`; distribution numbers are managed through GitHub Release tags (for example, `v010`). The source and Windows archive filenames remain fixed.*
+
 ## 対応環境とREADME / Platforms and documentation
 
 macOS、Linux（Raspberry Pi OSを含む）、Windows 10 / 11に対応しています。ビルド方法、起動方法、オプションやセーブファイルの扱いについては、OS・言語別のREADMEをご覧ください。
