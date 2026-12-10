@@ -448,7 +448,10 @@ grave_text(int row, const char *text)
 
     grave_bounds(row, &left, &right);
     width = right - left + 1;
-    col = rogue_utf8_center_column(left, width, text);
+    /* Match Berkeley 3.6's tombstone centering even when text overflows
+     * the stone: ASCII uses the original column calculation; Japanese
+     * uses terminal display cells instead of UTF-8 bytes. */
+    col = 28 - ((rogue_display_width(text) + 1) / 2);
     move(row, left);
     for (i = 0; i < width; i++)
 	addch(' ');
@@ -710,7 +713,7 @@ display_scores:
     if (jrogue_lang_is_japanese)
 	printf("\nトップ%dの冒険者:\n    得点 名前\n", NUMTOP);
     else
-	printf("\nTop %d Adventurers:\nRank\tScore\tName\n", NUMTOP);
+	printf("\nTop Ten Adventurers:\nRank\tScore\tName\n");
     for (scp = top_ten; scp < &top_ten[NUMTOP]; scp++) {
 	if (scp->sc_score) {
 	    if (jrogue_lang_is_japanese)
