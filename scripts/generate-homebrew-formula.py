@@ -17,7 +17,7 @@ TEMPLATE = (Path(__file__).resolve().parent.parent / "homebrew" /
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", required=True, help="Exact tag, e.g. v010")
+    parser.add_argument("--tag", required=True, help="Release tag: v followed by three digits")
     parser.add_argument("--source", required=True, type=Path,
                         help="Source tar.gz downloaded from THIS Actions run")
     parser.add_argument("--output-dir", required=True, type=Path)

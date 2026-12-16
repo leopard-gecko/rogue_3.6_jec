@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (test current v009, or prepare new v010)'
+        description: 'Release tag (v followed by three digits)'
         type: string
         required: true
       target_commit:
@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ ! "$TAG" =~ ^v[0-9]{3}$ ]]; then
-            echo 'Tag must be v followed by exactly three digits (e.g. v009).' >&2
+            echo 'Tag must be v followed by exactly three digits.' >&2
             exit 1
           fi
           number="${TAG#v}"
@@ -60,8 +60,6 @@ jobs:
           [[ "$verified_sha" == "$target_sha" ]] || {
             echo 'Cannot verify the selected commit.' >&2; exit 1;
           }
-          # Distribution tags do not have to match the fixed in-game version.
-          # Verify vers.c in the selected checkout before building.
           if [[ "$TEST_MODE" == 'true' ]]; then
             # Permit testing a version whose tag and Release are already public.
             # Absolutely no tag or Release is created or modified in test mode.
@@ -84,18 +82,6 @@ jobs:
           echo "release_number=$number" >> "$GITHUB_OUTPUT"
           echo "Preparing $TAG from $target_sha"
 
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ steps.check.outputs.target_sha }}
-
-      - name: Verify fixed game version
-        run: |
-          set -euo pipefail
-          grep -Fxq 'char *release = "3.6jec";' vers.c || {
-            echo 'vers.c must declare the fixed game version 3.6jec.' >&2
-            exit 1
-          }
-
   build:
     needs: [check]
     uses: ./.github/workflows/build-core.yml
@@ -103,7 +89,7 @@ jobs:
       contents: read
     with:
       target_sha: ${{ needs.check.outputs.target_sha }}
-      release_number: ${{ needs.check.outputs.release_number }}
+      prepare_release_assets: true
 
   draft:
     name: ${{ inputs.test_mode && 'Test release assets (no publication)' || 'Create draft Release' }}
@@ -154,8 +140,6 @@ jobs:
               echo "Source archive is missing $item." >&2; exit 1;
             }
           done
-          tar -xOzf "$source_file" "rogue_3.6_jec/vers.c" | \
-            grep -Fqx 'char *release = "3.6jec";'
           unzip -tq "$windows_file"
           unzip -Z -1 "$windows_file" | grep -Fx 'Rogue 3.6/rogue36.exe'
           echo "source_file=$source_file" >> "$GITHUB_OUTPUT"

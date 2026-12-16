@@ -75,8 +75,6 @@ jobs:
               echo "Source archive is missing $item." >&2; exit 1;
             }
           done
-          tar -xOzf "$source_file" "rogue_3.6_jec/vers.c" | \
-            grep -Fqx 'char *release = "3.6jec";'
           unzip -tq "$windows_file"
           unzip -Z -1 "$windows_file" | grep -Fx 'Rogue 3.6/rogue36.exe'
           echo "source_file=$source_file" >> "$GITHUB_OUTPUT"
