@@ -172,7 +172,7 @@ void command(void)
 			do_zap(TRUE);
 		    else
 			after = FALSE;
-		when 'v' : msg("Rogue version %s. (mctesq was here)", release);
+		when 'v' : msg(JSTR("ローグ バージョン %s. （マクテスク ここにあり）", "Rogue version %s. (mctesq was here)"), release);
 		when CTRL('L') : after = FALSE; clearok(curscr,TRUE);draw(curscr);
 		when CTRL('R') : after = FALSE; msg("%s", huh);
 		when 'S' : 
