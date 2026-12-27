@@ -11,6 +11,7 @@ DIST_SRC_FILES := \
     .github/workflows/build.yml \
     .github/workflows/build-core.yml \
     .github/workflows/prepare-release.yml \
+    .github/workflows/release-core.yml \
     LICENSE.txt \
     Makefile \
     Makefile.win \

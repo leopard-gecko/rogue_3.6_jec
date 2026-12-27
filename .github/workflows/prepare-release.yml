@@ -1,7 +1,10 @@
 name: Prepare release
 
-# Browser entry point: Actions -> Prepare release -> Run workflow.
+# Manual release preparation and directly pushed release tags. Ordinary Build
+# never packages or publishes distribution files.
 on:
+  push:
+    tags: ['v[0-9][0-9][0-9]']
   workflow_dispatch:
     inputs:
       tag_name:
@@ -14,7 +17,7 @@ on:
         required: false
         default: ''
       test_mode:
-        description: 'Test only: build and generate Formula without creating a tag or Release'
+        description: 'Test only: build distribution archives and Formula; do not create tag or Release'
         type: boolean
         required: false
         default: false
@@ -23,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rogue36-prepare-${{ inputs.tag_name }}
+  group: rogue36-prepare-${{ github.event_name == 'push' && github.ref_name || inputs.tag_name }}
   cancel-in-progress: false
 
 jobs:
@@ -32,212 +35,69 @@ jobs:
     outputs:
       target_sha: ${{ steps.check.outputs.target_sha }}
       tag_name: ${{ steps.check.outputs.tag_name }}
-      release_number: ${{ steps.check.outputs.release_number }}
     steps:
-      - name: Validate tag, selected commit and release name (except test mode)
+      - name: Validate tag, selected commit and unused Release name
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag_name }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag_name }}
           REQUESTED_COMMIT: ${{ inputs.target_commit }}
-          TEST_MODE: ${{ inputs.test_mode }}
+          TEST_MODE: ${{ inputs.test_mode || false }}
+          PUSH_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
         run: |
           set -euo pipefail
-          if [[ ! "$TAG" =~ ^v[0-9]{3}$ ]]; then
+          [[ "$TAG" =~ ^v[0-9]{3}$ ]] || {
             echo 'Tag must be v followed by exactly three digits.' >&2
             exit 1
-          fi
-          number="${TAG#v}"
-          target_sha="$GITHUB_SHA"
-          if [[ -n "$REQUESTED_COMMIT" ]]; then
-            if [[ ! "$REQUESTED_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]; then
-              echo 'Target commit must be a full 40-character SHA-1.' >&2
-              exit 1
-            fi
-            target_sha="${REQUESTED_COMMIT,,}"
-          fi
+          }
+          target_sha="${REQUESTED_COMMIT:-$GITHUB_SHA}"
+          [[ "$target_sha" =~ ^[0-9a-fA-F]{40}$ ]] || {
+            echo 'Target commit must be a full 40-character SHA.' >&2
+            exit 1
+          }
+          target_sha="${target_sha,,}"
           verified_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${target_sha}" --jq '.sha')
           [[ "$verified_sha" == "$target_sha" ]] || {
-            echo 'Cannot verify the selected commit.' >&2; exit 1;
+            echo 'Cannot verify the requested commit.' >&2
+            exit 1
           }
-          if [[ "$TEST_MODE" == 'true' ]]; then
-            # Permit testing a version whose tag and Release are already public.
-            # Absolutely no tag or Release is created or modified in test mode.
-            echo "TEST MODE: $TAG may exist; no tag or Release will be created."
-          else
-            # matching-refs can return prefixes: check the full tag exactly.
-            refs=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" --jq '.[].ref')
-            if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
-              echo "Tag $TAG already exists; stopping without changes." >&2
-              exit 1
-            fi
+          if [[ "$TEST_MODE" != 'true' ]]; then
             releases=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name')
             if grep -Fxq "$TAG" <<< "$releases"; then
-              echo "Release $TAG already exists; stopping without changes." >&2
+              echo "Release $TAG already exists; leaving it untouched." >&2
+              exit 1
+            fi
+            refs=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" --jq '.[].ref')
+            if [[ "$PUSH_TAG" == 'true' ]]; then
+              grep -Fxq "refs/tags/$TAG" <<< "$refs" || {
+                echo "Pushed tag $TAG is missing." >&2
+                exit 1
+              }
+            elif grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
+              echo "Tag $TAG already exists; leaving it untouched." >&2
               exit 1
             fi
           fi
           echo "target_sha=$target_sha" >> "$GITHUB_OUTPUT"
           echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
-          echo "release_number=$number" >> "$GITHUB_OUTPUT"
           echo "Preparing $TAG from $target_sha"
 
   build:
-    needs: [check]
+    needs: check
     uses: ./.github/workflows/build-core.yml
     permissions:
       contents: read
     with:
       target_sha: ${{ needs.check.outputs.target_sha }}
-      prepare_release_assets: true
+      release_assets: true
 
   draft:
-    name: ${{ inputs.test_mode && 'Test release assets (no publication)' || 'Create draft Release' }}
     needs: [check, build]
-    runs-on: ubuntu-24.04
+    uses: ./.github/workflows/release-core.yml
     permissions:
       contents: write
-    env:
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - name: Checkout the tested source for Homebrew Formula template
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.check.outputs.target_sha }}
-          persist-credentials: false
-      - name: Download tested source archive
-        uses: actions/download-artifact@v6
-        with:
-          name: release-source-tarball
-          path: release/source
-      - name: Download tested original Windows ZIP
-        uses: actions/download-artifact@v6
-        with:
-          name: rogue36-windows-release-zip
-          path: release/windows
-      - name: Validate exact release files
-        id: assets
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          sources=(release/source/*.tar.gz)
-          windows=(release/windows/*.zip)
-          if (( ${#sources[@]} != 1 || ${#windows[@]} != 1 )); then
-            echo 'Expected one source tar.gz and one Windows distribution ZIP.' >&2; exit 1
-          fi
-          source_file="${sources[0]}"
-          windows_file="${windows[0]}"
-          [[ "$(basename "$source_file")" == "rogue_3.6_jec-src.tar.gz" ]] || exit 1
-          [[ "$(basename "$windows_file")" == "rogue36-windows.zip" ]] || exit 1
-          contents=$(tar -tzf "$source_file")
-          for item in .github/workflows/build.yml \
-                      .github/workflows/build-core.yml \
-                      .github/workflows/prepare-release.yml \
-                      Makefile.win \
-                      scripts/generate-homebrew-formula.py \
-                      homebrew/templates/rogue36.rb.in; do
-            grep -Fxq "rogue_3.6_jec/$item" <<< "$contents" || {
-              echo "Source archive is missing $item." >&2; exit 1;
-            }
-          done
-          unzip -tq "$windows_file"
-          unzip -Z -1 "$windows_file" | grep -Fx 'Rogue 3.6/rogue36.exe'
-          echo "source_file=$source_file" >> "$GITHUB_OUTPUT"
-          echo "windows_file=$windows_file" >> "$GITHUB_OUTPUT"
-      - name: Generate and validate Homebrew Formula
-        env:
-          RELEASE_TAG: ${{ needs.check.outputs.tag_name }}
-          SOURCE_FILE: ${{ steps.assets.outputs.source_file }}
-        run: |
-          set -euo pipefail
-          python3 scripts/generate-homebrew-formula.py \
-            --tag "$RELEASE_TAG" \
-            --source "$SOURCE_FILE" \
-            --output-dir homebrew-formulas
-          ruby -c homebrew-formulas/rogue36.rb
-      - name: Recheck unused name and tag the tested commit
-        if: ${{ !inputs.test_mode }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.check.outputs.tag_name }}
-          TARGET_SHA: ${{ needs.check.outputs.target_sha }}
-        run: |
-          set -euo pipefail
-          refs=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" --jq '.[].ref')
-          if grep -Fxq "refs/tags/$TAG" <<< "$refs"; then
-            echo "Tag $TAG was created elsewhere. No existing ref will be modified." >&2
-            exit 1
-          fi
-          releases=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name')
-          if grep -Fxq "$TAG" <<< "$releases"; then
-            echo "Release $TAG already exists. No existing Release will be modified." >&2
-            exit 1
-          fi
-          # The Git refs API fails on duplicate names; never force-update a tag.
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-            -f "ref=refs/tags/${TAG}" -f "sha=${TARGET_SHA}" > /dev/null
-          actual_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.sha')
-          [[ "$actual_sha" == "$TARGET_SHA" ]] || {
-            echo 'New tag does not point at the tested commit.' >&2; exit 1;
-          }
-          echo "Created $TAG at $TARGET_SHA"
-      - name: Create draft Release with tested original archives
-        if: ${{ !inputs.test_mode }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.check.outputs.tag_name }}
-          RELEASE_NUMBER: ${{ needs.check.outputs.release_number }}
-          TARGET_SHA: ${{ needs.check.outputs.target_sha }}
-          SOURCE_FILE: ${{ steps.assets.outputs.source_file }}
-          WINDOWS_FILE: ${{ steps.assets.outputs.windows_file }}
-        run: |
-          set -euo pipefail
-          gh release create "$TAG" "$SOURCE_FILE" "$WINDOWS_FILE" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --target "$TARGET_SHA" --draft \
-            --title "Rogue 3.6 JEC $RELEASE_NUMBER" \
-            --notes "Rogue 3.6 JEC $RELEASE_NUMBER source and Windows distribution."
-      # The Formula must not be pushed to homebrew-game before publication.
-      - name: Upload Homebrew Formula as an Actions artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: homebrew-formula-${{ inputs.test_mode && 'test-' || '' }}${{ needs.check.outputs.tag_name }}
-          path: homebrew-formulas/
-          if-no-files-found: error
-      - name: Show release file names and SHA-256 for Homebrew
-        env:
-          SOURCE_FILE: ${{ steps.assets.outputs.source_file }}
-          WINDOWS_FILE: ${{ steps.assets.outputs.windows_file }}
-          TEST_MODE: ${{ inputs.test_mode }}
-        run: |
-          set -euo pipefail
-          source_sha=$(sha256sum "$SOURCE_FILE" | cut -d ' ' -f 1)
-          windows_sha=$(sha256sum "$WINDOWS_FILE" | cut -d ' ' -f 1)
-          {
-            if [[ "$TEST_MODE" == 'true' ]]; then
-              echo '### Test succeeded: no tag or Release was created'
-              echo ''
-              echo 'This test did not modify any existing tag or Release.'
-              echo 'The Formula is a PREVIEW ONLY: its SHA-256 describes the'
-              echo 'tar.gz built in this test, NOT the asset in an existing Release.'
-              echo 'Do not copy a test Formula to homebrew-game.'
-            else
-              echo '### Prepared draft Release assets'
-            fi
-            echo ''
-            echo 'Source tar.gz (for Homebrew Formula):'
-            echo '```text'
-            printf '%s  %s\n' "$source_sha" "$(basename "$SOURCE_FILE")"
-            echo '```'
-            echo ''
-            echo 'Homebrew Formula: download rogue36.rb from this Actions run under Artifacts.'
-            if [[ "$TEST_MODE" == 'true' ]]; then
-              echo 'Test artifacts are for checking generation only.'
-            else
-              echo 'Publish the draft Release before updating homebrew-game.'
-            fi
-            echo ''
-            echo 'Original Windows ZIP:'
-            echo '```text'
-            printf '%s  %s\n' "$windows_sha" "$(basename "$WINDOWS_FILE")"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+    with:
+      tag_name: ${{ needs.check.outputs.tag_name }}
+      target_sha: ${{ needs.check.outputs.target_sha }}
+      create_tag: ${{ github.event_name != 'push' }}
+      test_mode: ${{ inputs.test_mode || false }}
