@@ -994,7 +994,7 @@ int restore(char *file, char **envp)
 #ifdef _WIN32
         rogue_windows_clear_score_screen();
 #endif
-        printf(JSTR("セーブファイル %s を開けません\n", "Cannot open save file %s\n"), file);
+        printf(JSTR("セーブファイル %s を開けません。\n", "Cannot open save file %s\n"), file);
         return FALSE;
     }
     if (!restore_snapshot(savef))

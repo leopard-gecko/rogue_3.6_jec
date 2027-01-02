@@ -165,7 +165,7 @@ void wanderer(void)
     tp->t_pos = cp;
     tp->t_dest = &hero;
     if (wizard)
-	msg(JSTR("%sがさまよい始めた", "Started a wandering %s"), monsters[tp->t_type-'A'].m_name);
+	msg(JSTR("%sがさまよい始めた。", "Started a wandering %s"), monsters[tp->t_type-'A'].m_name);
 }
 
 /*
